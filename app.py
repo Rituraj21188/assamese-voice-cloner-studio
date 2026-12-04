@@ -90,6 +90,13 @@ if not os.path.isdir("/data") and HF_TOKEN and os.environ.get("USE_HF_BUCKETS") 
 
 STYLES = ["Conversational", "Information / News", "Storytelling", "Persuasive"]
 
+STYLE_META = {
+    "Conversational": "Warm, casual everyday dialogue — great for reels, vlogs & podcasts",
+    "Information / News": "Crisp, clear presenter diction — ideal for explainers & news reads",
+    "Storytelling": "Rich, expressive pacing — built for audiobooks & documentaries",
+    "Persuasive": "Confident, high-energy delivery — best for intros, ads & hooks",
+}
+
 # Phonetically rich Assamese reading sentences covering all Assamese vowels (অ, আ, ই, ঈ, উ, ঊ, ঋ, এ, ঐ, ও, ঔ),
 # distinctive consonants (ৰ, ৱ, ড়, ঢ়, ঁ, ং), and high-value conjuncts (ক্ষ, জ্ঞ, প্ৰ, ব্ৰ, শ্ৰ, স্ত, স্ব, দ্ধ, ত্থ).
 STYLE_SCRIPTS = {
@@ -167,9 +174,77 @@ QUALITY_PRESETS = {
     },
 }
 
+STUDIO_CSS = """
+.hero-banner {
+    background: linear-gradient(135deg, #1e1b4b 0%, #312e81 55%, #7c2d12 100%);
+    border-radius: 14px;
+    padding: 20px 24px;
+    color: #f8fafc !important;
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    margin-bottom: 10px;
+}
+.hero-banner h1, .hero-banner p, .hero-banner strong, .hero-banner span {
+    color: #f8fafc !important;
+}
+.hero-subtitle {
+    opacity: 0.92;
+    font-size: 0.96rem;
+    margin: 6px 0 10px 0;
+}
+.step-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+.step-pill {
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+.style-card {
+    border: 1px solid rgba(99, 102, 241, 0.22) !important;
+    border-radius: 12px !important;
+    padding: 12px !important;
+    background: rgba(248, 250, 252, 0.55) !important;
+}
+.dark .style-card {
+    background: rgba(30, 27, 75, 0.35) !important;
+    border-color: rgba(251, 191, 36, 0.25) !important;
+}
+.script-quote {
+    border-left: 3px solid #d97706;
+    background: rgba(251, 191, 36, 0.10);
+    padding: 8px 12px;
+    border-radius: 0 8px 8px 0;
+    font-size: 0.94rem;
+    line-height: 1.55;
+    margin: 4px 0 8px 0;
+}
+.tips-card {
+    border: 1px solid rgba(217, 119, 6, 0.28);
+    background: rgba(251, 191, 36, 0.08);
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-size: 0.88rem;
+}
+"""
+
 indicf5_model = None
 asr_processor = None
 asr_model = None
+
+
+def _build_theme():
+    return gr.themes.Soft(
+        primary_hue="indigo",
+        secondary_hue="amber",
+        neutral_hue="slate",
+        radius_size="md",
+    )
 
 
 def _discover_available_presets():
@@ -445,7 +520,7 @@ def prepare_reference_audio(
 def live_clean_preview(audio_path, trim_mode, apply_denoise):
     """Safely processes uploaded/recorded audio for live inspection without throwing UI errors."""
     if not audio_path:
-        return None, ""
+        return None, "*Waiting for sample...*"
     try:
         preview_wav = os.path.join(OUT_DIR, f"preview_{uuid.uuid4().hex[:8]}.wav")
         _, orig_dur, clean_dur, dbfs = prepare_reference_audio(
@@ -693,7 +768,7 @@ def restore_persisted_bank():
     preset_voices = _discover_available_presets()
     default_choices = list(preset_voices.keys())
     if not VOICE_BANK_PERSIST_DIR or not os.path.isdir(VOICE_BANK_PERSIST_DIR):
-        status = "*Ready — record or upload your 4 Assamese voice styles below (or use a preset).*" if default_choices else "*No voice samples locked yet.*"
+        status = "*Ready — record or upload any of the 4 Assamese voice styles above (or choose a preset below).*" if default_choices else "*No voice samples locked yet. Record or upload at least one style in Step 1.*"
         val = default_choices[0] if default_choices else None
         return {}, status, gr.update(choices=default_choices, value=val), None, None, None, None
 
@@ -765,10 +840,13 @@ def generate_voiceover(
     elif selected_voice in presets:
         raw_path = presets[selected_voice]["path"]
         ref_wav = os.path.join("/tmp", f"clean_preset_{uuid.uuid4().hex[:6]}.wav")
-        prepare_reference_audio(raw_path, ref_wav, trim_mode="Smart 12s Clean Window", apply_denoise=False)
+        try:
+            prepare_reference_audio(raw_path, ref_wav, trim_mode="Smart 12s Clean Window", apply_denoise=False)
+        except ValueError as exc:
+            raise gr.Error(str(exc))
         ref_txt = presets[selected_voice]["transcript"]
     else:
-        raise gr.Error("First upload or record your Assamese voice sample in Step 1 and click 'Lock & Clean Voice Styles'.")
+        raise gr.Error("First upload or record an Assamese voice sample in Step 1 and click 'Lock & Clean Voice Styles'.")
 
     model = get_model()
     takes = int(num_takes)
@@ -816,129 +894,166 @@ def generate_voiceover(
     )
 
 
+def _style_card(idx, title, subtitle, script_text):
+    with gr.Group(elem_classes=["style-card"]):
+        gr.Markdown(f"### {idx}. {title}\n*{subtitle}*")
+        gr.HTML(f"<div class='script-quote'>{script_text}</div>")
+        audio_in = gr.Audio(
+            sources=["microphone", "upload"],
+            type="filepath",
+            label="Record or Upload (6–14s)",
+        )
+        info_md = gr.Markdown("*Waiting for sample...*")
+        clean_preview = gr.Audio(
+            type="filepath",
+            label="Cleaned Input Preview (What the Model Hears)",
+            interactive=False,
+        )
+        with gr.Accordion("Customize Transcript / Auto-Transcribe (If Custom Audio)", open=False):
+            transcript_box = gr.Textbox(
+                label="Exact Assamese Transcript",
+                value=script_text,
+                lines=2,
+            )
+            asr_btn = gr.Button("Auto-Transcribe Clip (Assamese ASR)", size="sm", variant="secondary")
+    return audio_in, info_md, clean_preview, transcript_box, asr_btn
+
+
 def build_app():
     available_presets = list(_discover_available_presets().keys())
     gradio_major = int(getattr(gr, "__version__", "5").split(".")[0])
-    blocks_kwargs = {"title": "Assamese Voice Cloner Studio"}
+    blocks_kwargs = {"title": "Assamese AI Voice Studio"}
     if gradio_major < 6:
-        blocks_kwargs["theme"] = gr.themes.Soft()
+        blocks_kwargs["theme"] = _build_theme()
+        blocks_kwargs["css"] = STUDIO_CSS
 
     with gr.Blocks(**blocks_kwargs) as app:
         voice_bank_state = gr.State({})
 
-        gr.Markdown("## Assamese AI Voice Cloning Studio")
-        gr.Markdown(
-            "Record or upload up to **4 vowel-rich Assamese voice styles** (Conversational, Information / News, Storytelling, Persuasive) "
-            "using **IndicF5**. *(Tip: open the public `*.gradio.live` link in a standalone browser tab for microphone access.)*"
+        gr.HTML(
+            """
+            <div class="hero-banner">
+              <h1>Assamese AI Voice Cloning Studio</h1>
+              <p class="hero-subtitle">
+                Zero-shot Assamese voice cloning powered by <strong>IndicF5</strong> &amp; <strong>Wav2Vec2-XLSR-Assamese</strong>.
+                Record or upload clean 6–14s voice samples to clone your exact timbre, cadence, and pronunciation.
+              </p>
+              <div class="step-pills">
+                <span class="step-pill">1. Record / Upload Style Clips</span>
+                <span class="step-pill">2. Verify Cleaned Preview &amp; Lock</span>
+                <span class="step-pill">3. Generate Native Assamese Voiceover</span>
+              </div>
+            </div>
+            """
         )
 
-        with gr.Accordion("Step 1: Multi-Style Assamese Voice Bank (Record or Upload 6–14s each)", open=True):
+        with gr.Accordion("Step 1: Multi-Style Assamese Voice Bank (Record or Upload 1–4 Styles)", open=True):
             with gr.Row():
                 trim_mode = gr.Radio(
                     choices=["Smart 12s Clean Window", "First 12s (Natural Start)"],
                     value="Smart 12s Clean Window",
-                    label="Reference Clip Extraction Mode",
+                    label="Reference Clip Extraction",
+                    info="Smart Window picks the clearest pause-aligned 12s segment without mid-word cuts.",
                 )
                 apply_denoise = gr.Checkbox(
                     value=False,
                     label=f"Apply Light Room Noise Reduction ({'available' if HAS_NOISEREDUCE else 'install noisereduce'})",
+                    info="Turn on only if recorded in a noisy room with fan/AC hum.",
                 )
 
-            gr.Markdown(
-                "Read each **phonetically rich Assamese sentence** below (covering all Assamese vowels, `ৰ`/`ৱ`, `ঁ`, and key conjuncts) "
-                "into your microphone, or upload your own Assamese clip and click **Auto-Transcribe** if the text differs."
-            )
+            with gr.Row():
+                conv_in, conv_info, conv_clean, conv_transcript, conv_asr_btn = _style_card(
+                    1, "Conversational", STYLE_META["Conversational"], STYLE_SCRIPTS["Conversational"]
+                )
+                info_in, info_info, info_clean, info_transcript, info_asr_btn = _style_card(
+                    2, "Information / News", STYLE_META["Information / News"], STYLE_SCRIPTS["Information / News"]
+                )
+            with gr.Row():
+                story_in, story_info, story_clean, story_transcript, story_asr_btn = _style_card(
+                    3, "Storytelling", STYLE_META["Storytelling"], STYLE_SCRIPTS["Storytelling"]
+                )
+                pers_in, pers_info, pers_clean, pers_transcript, pers_asr_btn = _style_card(
+                    4, "Persuasive", STYLE_META["Persuasive"], STYLE_SCRIPTS["Persuasive"]
+                )
 
             with gr.Row():
-                with gr.Group():
-                    gr.Markdown(f"**1. Conversational**\n> {STYLE_SCRIPTS['Conversational']}")
-                    conv_in = gr.Audio(sources=["microphone", "upload"], type="filepath", label="Record / Upload Conversational")
-                    conv_transcript = gr.Textbox(label="Spoken Assamese Transcript", value=STYLE_SCRIPTS["Conversational"], lines=2)
-                    conv_asr_btn = gr.Button("Auto-Transcribe Clip (Assamese ASR)", size="sm")
-                    conv_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
-                    conv_info = gr.Markdown("")
-                with gr.Group():
-                    gr.Markdown(f"**2. Information / News**\n> {STYLE_SCRIPTS['Information / News']}")
-                    info_in = gr.Audio(sources=["microphone", "upload"], type="filepath", label="Record / Upload Information / News")
-                    info_transcript = gr.Textbox(label="Spoken Assamese Transcript", value=STYLE_SCRIPTS["Information / News"], lines=2)
-                    info_asr_btn = gr.Button("Auto-Transcribe Clip (Assamese ASR)", size="sm")
-                    info_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
-                    info_info = gr.Markdown("")
-            with gr.Row():
-                with gr.Group():
-                    gr.Markdown(f"**3. Storytelling**\n> {STYLE_SCRIPTS['Storytelling']}")
-                    story_in = gr.Audio(sources=["microphone", "upload"], type="filepath", label="Record / Upload Storytelling")
-                    story_transcript = gr.Textbox(label="Spoken Assamese Transcript", value=STYLE_SCRIPTS["Storytelling"], lines=2)
-                    story_asr_btn = gr.Button("Auto-Transcribe Clip (Assamese ASR)", size="sm")
-                    story_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
-                    story_info = gr.Markdown("")
-                with gr.Group():
-                    gr.Markdown(f"**4. Persuasive**\n> {STYLE_SCRIPTS['Persuasive']}")
-                    pers_in = gr.Audio(sources=["microphone", "upload"], type="filepath", label="Record / Upload Persuasive")
-                    pers_transcript = gr.Textbox(label="Spoken Assamese Transcript", value=STYLE_SCRIPTS["Persuasive"], lines=2)
-                    pers_asr_btn = gr.Button("Auto-Transcribe Clip (Assamese ASR)", size="sm")
-                    pers_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
-                    pers_info = gr.Markdown("")
-
-            with gr.Row():
-                save_btn = gr.Button("Lock & Clean Voice Styles", variant="secondary")
-                restore_btn = gr.Button("Restore Saved Voice Bank (Drive)", visible=bool(VOICE_BANK_PERSIST_DIR))
-            bank_status = gr.Markdown("*No voice samples locked yet.*")
+                save_btn = gr.Button("Lock & Clean Voice Styles", variant="primary", scale=2)
+                restore_btn = gr.Button(
+                    "Restore Saved Voice Bank (Drive)",
+                    visible=bool(VOICE_BANK_PERSIST_DIR),
+                    variant="secondary",
+                    scale=1,
+                )
+            bank_status = gr.Markdown("*No voice samples locked yet. Record or upload at least one style above.*")
 
         gr.Markdown("### Step 2: Generate Assamese Voiceover")
         with gr.Row():
-            with gr.Column(scale=2):
+            with gr.Column(scale=3):
                 with gr.Row():
                     voice_pick = gr.Dropdown(
                         choices=available_presets,
                         value=available_presets[0] if available_presets else None,
-                        label="Selected Voice (From Step 1)",
+                        label="Voice Style (From Step 1)",
+                        info="Lock your sample(s) in Step 1 first.",
                         scale=2,
                     )
                     name_box = gr.Textbox(
                         label="Output Filename (Optional)",
                         placeholder="e.g., assamese_intro",
+                        info="Used for exported .wav and .mp3 files.",
                         scale=1,
                     )
 
                 script_in = gr.Textbox(
                     label="Assamese Voiceover Script",
-                    info="Use '।' for full stops and ',' for natural pauses.",
-                    lines=6,
+                    info="Use '।' for natural sentence endings and ',' for short breaths. Long paragraphs split cleanly.",
+                    lines=5,
                     value=SCRIPT_EXAMPLES[0][0],
                 )
-                gr.Examples(examples=SCRIPT_EXAMPLES, inputs=[script_in], label="Sample Assamese Scripts")
+                gr.Examples(examples=SCRIPT_EXAMPLES, inputs=[script_in], label="Sample Assamese Scripts (Click to Load)")
 
-                with gr.Accordion("Model Tuning, Speed & Multi-Take Options", open=False):
+                with gr.Accordion("Tuning, Speed & Multi-Take Options", open=False):
                     with gr.Row():
                         preset_pick = gr.Dropdown(
                             choices=list(QUALITY_PRESETS.keys()),
                             value="Studio Balanced (Recommended)",
-                            label="Voiceover Tuning Preset",
+                            label="Quality Preset",
                         )
                         speed_slider = gr.Slider(
                             0.75, 1.15, value=0.88, step=0.01,
                             label="Speaking Speed (0.85–0.90 Recommended)",
                         )
-                        num_takes = gr.Slider(1, 3, value=1, step=1, label="Takes to Generate (A/B Compare)")
+                        num_takes = gr.Slider(1, 3, value=1, step=1, label="Takes (A/B Compare)")
                     with gr.Row():
-                        nfe_step = gr.Slider(16, 64, value=36, step=4, label="Diffusion Steps (higher = cleaner audio)")
+                        nfe_step = gr.Slider(16, 64, value=36, step=4, label="Diffusion Steps (higher = cleaner)")
                         cfg_strength = gr.Slider(1.0, 3.0, value=2.0, step=0.1, label="CFG Strength")
                         sway_coef = gr.Slider(-1.0, 1.0, value=-1.0, step=0.1, label="Sway Sampling Coef")
                     with gr.Row():
-                        cross_fade = gr.Slider(0.05, 0.30, value=0.15, step=0.01, label="Cross-Fade Duration (s)")
-                        interval_silence = gr.Slider(50, 600, value=220, step=10, label="Pause Between Sentences (ms)")
-                        polish_output = gr.Checkbox(value=True, label="Master Output Audio (-16 dBFS + 70Hz filter)")
+                        cross_fade = gr.Slider(0.05, 0.30, value=0.15, step=0.01, label="Cross-Fade (s)")
+                        interval_silence = gr.Slider(50, 600, value=220, step=10, label="Sentence Pause (ms)")
+                        polish_output = gr.Checkbox(value=True, label="Master Audio (-16 dBFS + 70Hz filter)")
 
-                gen_btn = gr.Button("Generate Assamese Voiceover", variant="primary")
+                gen_btn = gr.Button("Generate Assamese Voiceover", variant="primary", size="lg")
 
-            with gr.Column(scale=1):
+            with gr.Column(scale=2):
                 audio_out_1 = gr.Audio(label="Take 1 (Preview)", type="filepath")
                 audio_out_2 = gr.Audio(label="Take 2 (Variation)", type="filepath", visible=False)
                 audio_out_3 = gr.Audio(label="Take 3 (Variation)", type="filepath", visible=False)
-                files_out = gr.File(label="Download WAV & 256kbps MP3", file_count="multiple")
+                files_out = gr.File(label="Download 24kHz WAV & 256kbps MP3", file_count="multiple")
+                gr.HTML(
+                    """
+                    <div class="tips-card">
+                      <strong>Quick Studio Tips</strong>
+                      <ul style="margin:6px 0 0 18px; padding:0;">
+                        <li><strong>Microphone Tip:</strong> On Colab/Spaces, open the direct app URL in Chrome or Edge for live mic capture (embedded iframes may mute mic input).</li>
+                        <li><strong>Why 4 Scripts?</strong> Each reading sentence packs Assamese vowels (অ–ঔ), <code>ৰ/ৱ</code>, <code>ঁ</code>, and conjuncts for clearer pronunciation.</li>
+                        <li><strong>Custom Uploads:</strong> If you upload your own clip, open <em>Customize Transcript</em> and click <em>Auto-Transcribe</em> so text matches speech word-for-word.</li>
+                      </ul>
+                    </div>
+                    """
+                )
 
-        # Live clean preview on recording stop, upload, or clear — and batched refresh when preprocessing toggles change
+        # Live clean preview on recording stop, upload, or clear — and batched refresh when toggles change
         for src_audio, clean_audio, clean_lbl, transcript_box, asr_btn in [
             (conv_in, conv_clean, conv_info, conv_transcript, conv_asr_btn),
             (info_in, info_clean, info_info, info_transcript, info_asr_btn),
@@ -956,7 +1071,7 @@ def build_app():
                 outputs=[clean_audio, clean_lbl],
             )
             src_audio.clear(
-                fn=lambda: (None, ""),
+                fn=lambda: (None, "*Waiting for sample...*"),
                 inputs=[],
                 outputs=[clean_audio, clean_lbl],
             )
@@ -1069,5 +1184,6 @@ if __name__ == "__main__":
         show_error=True,
     )
     if int(getattr(gr, "__version__", "5").split(".")[0]) >= 6:
-        launch_kwargs["theme"] = gr.themes.Soft()
+        launch_kwargs["theme"] = _build_theme()
+        launch_kwargs["css"] = STUDIO_CSS
     demo.queue().launch(**launch_kwargs)

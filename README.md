@@ -1,8 +1,8 @@
 ---
-title: Assamese Voice Cloner Studio
+title: Assamese Voice Studio
 emoji: 🎙️
-colorFrom: yellow
-colorTo: red
+colorFrom: indigo
+colorTo: yellow
 sdk: gradio
 sdk_version: 5.45.0
 python_version: 3.10
@@ -11,17 +11,16 @@ pinned: false
 license: apache-2.0
 ---
 
-# Assamese AI Instant Voice Cloning Studio
+# Assamese AI Voice Cloning Studio
 
-Open-source zero-shot **Assamese** voice cloning studio powered by **IndicF5**. Upload or record a short **6–14s Assamese voice sample** and synthesize natural Assamese voiceovers in your own voice—no private tokens required.
+Open-source zero-shot **Assamese** voice cloning studio powered by **IndicF5** and **Wav2Vec2-XLSR-Assamese**. Record or upload clean 6–14s voice samples across 4 vowel-rich Assamese styles and synthesize natural Assamese voiceovers—open to all without private tokens.
 
 ## Features
-- **Multi-Style Assamese Voice Bank:** Record or upload up to 4 vowel-rich Assamese styles (`Conversational`, `Information / News`, `Storytelling`, `Persuasive`) with native **Assamese ASR auto-transcription** (`manandey/wav2vec2-large-xlsr-assamese`).
-- **Studio Reference Preprocessing:** Edge-only silence trimming, smart 12s clean-window selection, optional spectral noise reduction, `-18 dBFS` RMS normalization, and reference audio previews.
-- **Native Flow-Matching Speed & Quality Controls:** Adjust speaking speed directly inside `IndicF5` (no metallic time-stretch), tune diffusion steps (`nfe_step`), generate up to 3 takes for A/B comparison, and export both 24 kHz `.wav` and 256 kbps `.mp3`.
-- **Run Anywhere:** Works on Hugging Face Spaces, free Google Colab GPUs via `assamese_voice_studio_colab.ipynb`, or local GPUs.
+- **4-Style Assamese Voice Bank:** Conversational, Information / News, Storytelling, and Persuasive—with phonetically rich Assamese sentences covering all vowels (`অ`–`ঔ`), `ৰ`/`ৱ`, `ঁ`, and conjuncts.
+- **Live Reference Cleaning & Preview:** Edge-only silence trimming, boundary-aligned 12s window selection, optional spectral noise reduction, `-18 dBFS` RMS normalization, silent-mic detection, and instant live previews.
+- **Native Assamese ASR Auto-Transcription:** Optional `manandey/wav2vec2-large-xlsr-assamese` transcription into native Assamese script for custom uploaded audio.
+- **Native Flow-Matching Speed & Multi-Take Output:** Adjust speed natively inside `IndicF5`, tune `nfe_step` & `cfg_strength`, compare up to 3 takes, and export 24 kHz `.wav` + 256 kbps `.mp3`.
 
 ## Run in Google Colab
-1. Open [Google Colab](https://colab.research.google.com/) and upload `assamese_voice_studio_colab.ipynb`.
-2. Select **Runtime -> Change runtime type -> T4 GPU**.
-3. Run Cells 1 -> 2 -> 3 -> 4 in order and click the generated `*.gradio.live` link.
+- **1-Click Colab Notebook:** https://colab.research.google.com/github/Rituraj21188/assamese-voice-cloner-studio/blob/main/assamese_voice_studio_colab.ipynb
+- **GitHub Source:** https://github.com/Rituraj21188/assamese-voice-cloner-studio
