@@ -1,0 +1,9 @@
+checkpoints/
+preset_audio/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+outputs/
+*.wav
+*.mp3

@@ -1,0 +1,12 @@
+spaces
+transformers>=5.0.0
+numpy==1.26.4
+accelerate
+pydub
+noisereduce
+soundfile
+librosa
+safetensors
+huggingface_hub
+openai-whisper
+git+https://github.com/ai4bharat/IndicF5.git
