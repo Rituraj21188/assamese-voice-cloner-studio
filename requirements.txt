@@ -1,5 +1,5 @@
-spaces
-transformers>=5.0.0
+transformers>=4.49.0,<5.0.0
+huggingface_hub>=0.33.5,<1.0
 numpy==1.26.4
 accelerate
 pydub
@@ -7,5 +7,4 @@ noisereduce
 soundfile
 librosa
 safetensors
-huggingface_hub
 git+https://github.com/ai4bharat/IndicF5.git
