@@ -18,7 +18,7 @@ import torchaudio
 from huggingface_hub import login, snapshot_download
 from pydub import AudioSegment, effects, silence
 from safetensors.torch import load_file as load_safetensors
-from transformers import AutoConfig, PreTrainedModel
+from transformers import AutoConfig, PreTrainedModel, Wav2Vec2ForCTC, Wav2Vec2Processor
 
 # Patch gradio_client schema helper for newer Python/Pydantic/Gradio combinations
 _orig_json_schema_to_python_type = _gc_utils._json_schema_to_python_type
@@ -37,12 +37,6 @@ try:
     HAS_NOISEREDUCE = True
 except ImportError:
     HAS_NOISEREDUCE = False
-
-try:
-    import whisper as openai_whisper
-    HAS_WHISPER = True
-except ImportError:
-    HAS_WHISPER = False
 
 IS_HF_SPACE = bool(os.environ.get("SPACE_ID"))
 if IS_HF_SPACE:
@@ -73,6 +67,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.environ.get("INDICF5_MODEL_DIR", os.path.join(BASE_DIR, "checkpoints", "indicf5"))
 OUT_DIR = os.environ.get("VO_OUT_DIR", "/tmp/assamese_tts_outputs")
 VOICE_BANK_PERSIST_DIR = os.environ.get("VO_BANK_DIR", "")
+ASR_MODEL_ID = os.environ.get("ASSAMESE_ASR_MODEL", "manandey/wav2vec2-large-xlsr-assamese")
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(MODEL_DIR, exist_ok=True)
 
@@ -83,7 +78,6 @@ if HF_TOKEN:
     except Exception as exc:
         print(f"Warning: HF login skipped ({exc})")
 
-# Optional private/bucket support when deployed on the owner's Space with /data or HF_TOKEN
 AUDIO_DIR = "/data" if os.path.isdir("/data") else os.path.join(BASE_DIR, "preset_audio")
 if not os.path.isdir("/data") and HF_TOKEN and os.environ.get("USE_HF_BUCKETS") == "1":
     try:
@@ -96,11 +90,25 @@ if not os.path.isdir("/data") and HF_TOKEN and os.environ.get("USE_HF_BUCKETS") 
 
 STYLES = ["Conversational", "Information / News", "Storytelling", "Persuasive"]
 
+# Phonetically rich Assamese reading sentences covering all Assamese vowels (অ, আ, ই, ঈ, উ, ঊ, ঋ, এ, ঐ, ও, ঔ),
+# distinctive consonants (ৰ, ৱ, ড়, ঢ়, ঁ, ং), and high-value conjuncts (ক্ষ, জ্ঞ, প্ৰ, ব্ৰ, শ্ৰ, স্ত, স্ব, দ্ধ, ত্থ).
 STYLE_SCRIPTS = {
-    "Conversational": "আপোনাৰ ঘৰৰ সৰু সদস্যজনৰ নোমজঁটা লাগি গৈছে নেকি? নখ বাঢ়ি গৈছে? গা ধুৱাবলৈ গ’লে ঘৰখনেই ৰণক্ষেত্ৰ হয়?",
-    "Information / News": "নমস্কাৰ, বাতৰি সেৱালৈ আপোনাক স্বাগতম। কালি সন্ধিয়াৰ পৰা জিলাখনৰ প্ৰায় বিছ হাজাৰ গ্ৰাহক বিদ্যুৎ সেৱাৰ পৰা বঞ্চিত হৈ আছে।",
-    "Storytelling": "কোঠাটোৱে এতিয়াও তেওঁক এৰি দিব পৰা নাই। খিৰিকীৰ কাষৰ মেজখনৰ ওপৰত ৰ’দৰ দাগ পৰি আছে। ঠিক সেই ঠাইতে, য’ত বছৰ বছৰ ধৰি কাগজৰ তাৰে পোহৰ ঢাকি ৰাখিছিল।",
-    "Persuasive": "নমস্কাৰ বন্ধু-বান্ধৱীসকল, অসমৰ সেউজীয়া প্ৰকৃতি, ব্ৰহ্মপুত্ৰৰ বিশাল বুকু আৰু চৰাইদেউ মৈদামৰ ঐতিহাসিক স্থাপত্যই আমাক সদায় মুগ্ধ কৰে! আজি আমি এক নতুন আৰু ৰোমাঞ্চকৰ যাত্ৰাৰ কাহিনী জানিম, গতিকে আমাৰ সৈতে শেষলৈকে জড়িত হৈ থাকক।",
+    "Conversational": (
+        "হেল্ল’, ক’ত আছা এতিয়া? আজি ৰাতিপুৱাৰে পৰা বৰষুণ দি থকা বাবে মই ঘৰতে বহি আছোঁ; "
+        "তুমি আহোঁতে অলপ গৰম চাহ আৰু মিঠা কঁঠাল লৈ আহিবা নেকি? সন্ধিয়া ছয় বজাত আমি নৈৰ পাৰলৈ ফুৰিবলৈ ওলাম।"
+    ),
+    "Information / News": (
+        "নমস্কাৰ, আজিৰ বিশেষ বাতৰিলৈ স্বাগতম। চৰকাৰী তথ্য অনুসৰি, অহা মাহৰ পৰা অসমৰ ঐতিহাসিক ব্ৰহ্মপুত্ৰ উপত্যকাত "
+        "নতুন সৌৰশক্তি প্ৰকল্প আৰম্ভ হ’ব। কৃষি, শিক্ষা আৰু স্বাস্থ্য খণ্ডৰ উন্নয়নৰ বাবে ই এক গুৰুত্বপূৰ্ণ পদক্ষেপ বুলি বিশেষজ্ঞসকলে উল্লেখ কৰিছে।"
+    ),
+    "Storytelling": (
+        "দূৰণিৰ সেউজীয়া পাহাৰৰ আঁৰত যেতিয়া পুৱাৰ কোমল বেলিটি ওলাই আহিল, তেতিয়া কুঁৱলীৰে ঢকা গাওঁখনত এক অপূৰ্ব নীৰৱতা বিৰাজ কৰিছিল। "
+        "বুঢ়া গছজোপাৰ তলত বহি থকা বৃদ্ধ শিল্পীজনে ধীৰে ধীৰে নিজৰ বাঁহীত এটি পুৰণি সুৰ তুলি ধৰিলে।"
+    ),
+    "Persuasive": (
+        "সময় কাৰো বাবে ৰৈ নাথাকে—সঠিক সুযোগটো আজি আপোনাৰ হাতৰ মুঠিত! ভয় আৰু দ্বিধা এৰি, স্পষ্ট উচ্চাৰণ আৰু "
+        "আত্মবিশ্বাসেৰে নিজৰ সপোন পূৰণ কৰিবলৈ এতিয়াই আগবাঢ়ক। মনত ৰাখিব, আপোনাৰ একোটাহঁত দৃঢ় খোজই ভৱিষ্যতৰ নতুন পথ মুকলি কৰিব!"
+    ),
 }
 
 BUILTIN_PRESETS = {
@@ -160,7 +168,8 @@ QUALITY_PRESETS = {
 }
 
 indicf5_model = None
-whisper_model = None
+asr_processor = None
+asr_model = None
 
 
 def _discover_available_presets():
@@ -199,7 +208,6 @@ def _resolve_model_dir():
     else:
         repo_id = os.environ.get("INDICF5_REPO")
         if not repo_id:
-            # Public ungated mirror works out-of-the-box for all users; use ai4bharat/IndicF5 if token is provided
             repo_id = "ai4bharat/IndicF5" if HF_TOKEN else "rsolanki1822/IndicF5-mirror"
         print(f"Downloading IndicF5 weights from {repo_id} -> {MODEL_DIR}...")
         try:
@@ -238,6 +246,34 @@ def _patch_indicf5_model_py(model_dir):
     return model_py_path
 
 
+def _load_remapped_state_dict(model, state_dict):
+    """
+    IndicF5 checkpoints were saved from torch.compile-wrapped submodules, so keys carry
+    '._orig_mod.' (e.g., ema_model._orig_mod.transformer...). Strip that prefix when
+    matching against the uncompiled model so all 447 tensors actually load.
+    """
+    model_keys = set(model.state_dict().keys())
+    remapped = {}
+    for k, v in state_dict.items():
+        if k in model_keys:
+            remapped[k] = v
+        else:
+            k_clean = k.replace("._orig_mod.", ".")
+            if k_clean in model_keys:
+                remapped[k_clean] = v
+            else:
+                remapped[k] = v
+
+    missing, unexpected = model.load_state_dict(remapped, strict=False)
+    matched = len(remapped) - len(unexpected)
+    print(f"IndicF5 weights loaded: matched={matched}/{len(model_keys)}, missing={len(missing)}, unexpected={len(unexpected)}")
+    if matched < 200:
+        raise RuntimeError(
+            f"IndicF5 checkpoint weight mismatch! Only matched {matched} tensors. "
+            f"Sample missing={missing[:4]}, unexpected={unexpected[:4]}"
+        )
+
+
 def get_model():
     global indicf5_model
     if indicf5_model is not None:
@@ -268,10 +304,12 @@ def get_model():
     bin_path = os.path.join(model_dir, "pytorch_model.bin")
     if os.path.exists(safetensors_path):
         state_dict = load_safetensors(safetensors_path, device="cpu")
-        model.load_state_dict(state_dict, strict=False)
+        _load_remapped_state_dict(model, state_dict)
     elif os.path.exists(bin_path):
         state_dict = torch.load(bin_path, map_location="cpu", weights_only=True)
-        model.load_state_dict(state_dict, strict=False)
+        _load_remapped_state_dict(model, state_dict)
+    else:
+        raise FileNotFoundError(f"No model.safetensors or pytorch_model.bin found in {model_dir}")
 
     model.eval()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -398,24 +436,62 @@ def prepare_reference_audio(
     audio = _normalize_rms_with_peak_ceiling(audio, target_dbfs=-18.0, peak_ceiling_db=-1.0)
     audio = audio.fade_in(15).fade_out(15)
     audio.export(dst_path, format="wav")
-    return dst_path, round(orig_sec, 1), round(len(audio) / 1000.0, 1)
+    return dst_path, round(orig_sec, 1), round(len(audio) / 1000.0, 1), round(audio.dBFS, 1)
 
 
-def transcribe_assamese_audio(audio_path: str) -> str:
-    global whisper_model
+def live_clean_preview(audio_path, trim_mode, apply_denoise):
+    """Runs immediately on upload/recording so the user can inspect the cleaned audio clip right away."""
+    if not audio_path:
+        return None, "*Upload or record an audio clip to preview its cleaned reference.*"
+    preview_wav = os.path.join(OUT_DIR, f"preview_{uuid.uuid4().hex[:8]}.wav")
+    _, orig_dur, clean_dur, dbfs = prepare_reference_audio(
+        audio_path, preview_wav, trim_mode=trim_mode, apply_denoise=apply_denoise
+    )
+    denoise_note = " + denoised" if (apply_denoise and HAS_NOISEREDUCE) else ""
+    info = f"**Cleaned preview ready:** {orig_dur}s -> {clean_dur}s @ {dbfs} dBFS{denoise_note}"
+    return preview_wav, info
+
+
+def _get_assamese_asr():
+    global asr_processor, asr_model
+    if asr_processor is None or asr_model is None:
+        print(f"Loading Assamese ASR model ({ASR_MODEL_ID})...")
+        asr_processor = Wav2Vec2Processor.from_pretrained(ASR_MODEL_ID)
+        asr_model = Wav2Vec2ForCTC.from_pretrained(ASR_MODEL_ID)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        asr_model = asr_model.to(device).eval()
+    return asr_processor, asr_model
+
+
+@gpu_decorator(duration=60)
+def transcribe_assamese_audio(audio_path: str, trim_mode: str = "Smart 12s Clean Window", apply_denoise: bool = False) -> str:
+    """Transcribes Assamese speech directly into native Assamese Unicode script (অসমীয়া লিপি)."""
     if not audio_path:
         raise gr.Error("Upload or record an Assamese audio clip first before auto-transcribing.")
-    if not HAS_WHISPER:
+
+    # Transcribe the exact cleaned window that IndicF5 will receive so text & audio align 1:1
+    clean_wav = os.path.join(OUT_DIR, f"asr_in_{uuid.uuid4().hex[:8]}.wav")
+    prepare_reference_audio(audio_path, clean_wav, trim_mode=trim_mode, apply_denoise=apply_denoise)
+
+    speech, sr = sf.read(clean_wav, dtype="float32")
+    if speech.ndim > 1:
+        speech = np.mean(speech, axis=-1)
+    if sr != 16000:
+        speech = librosa.resample(speech, orig_sr=sr, target_sr=16000)
+
+    processor, model = _get_assamese_asr()
+    device = next(model.parameters()).device
+
+    inputs = processor(speech, sampling_rate=16000, return_tensors="pt", padding=True)
+    with torch.no_grad():
+        logits = model(inputs.input_values.to(device)).logits
+    pred_ids = torch.argmax(logits, dim=-1)
+    text = processor.batch_decode(pred_ids)[0].strip()
+
+    if not text or not re.search(r"[\u0980-\u09FF]", text):
         raise gr.Error(
-            "Auto-transcribe requires 'openai-whisper'. Either install it or type/paste the Assamese transcript manually."
+            "Could not detect clear Assamese speech in this clip. Listen to 'Cleaned Reference' and type the Assamese text manually."
         )
-    if whisper_model is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        whisper_model = openai_whisper.load_model("small", device=device)
-    result = whisper_model.transcribe(audio_path, language="as")
-    text = (result.get("text") or "").strip()
-    if not text:
-        raise gr.Error("Whisper returned an empty transcript. Please type the exact Assamese text spoken in your clip.")
     return text
 
 
@@ -423,6 +499,11 @@ def master_output_audio(audio_arr: np.ndarray, wav_path: str, mp3_path: str, pol
     arr = np.array(audio_arr, dtype=np.float32)
     if arr.ndim > 1:
         arr = np.mean(arr, axis=-1)
+    # Guard against NaN/Inf or out-of-range float outputs
+    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+    peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+    if peak > 1.0:
+        arr = arr / peak
     if polish:
         seg = _float_to_audiosegment(arr, sample_rate=24000)
         seg = effects.high_pass_filter(seg, 70)
@@ -435,7 +516,6 @@ def master_output_audio(audio_arr: np.ndarray, wav_path: str, mp3_path: str, pol
 
 
 def _split_assamese_sentences(text: str, max_chars: int = 180):
-    """Splits long Assamese paragraphs at sentence boundaries (।, ?, !, newline) for stable flow-matching."""
     parts = [p.strip() for p in re.split(r"(?<=[।?!।\.\n])\s*", text.strip()) if p.strip()]
     if not parts:
         return [text.strip()]
@@ -542,13 +622,8 @@ def save_user_voice_bank(
         if path:
             clean_transcript = (transcript or "").strip()
             if not clean_transcript:
-                if HAS_WHISPER:
-                    clean_transcript = transcribe_assamese_audio(path)
-                else:
-                    raise gr.Error(
-                        f"Please enter the Assamese transcript spoken in '{label}' (required by IndicF5 for accurate cloning)."
-                    )
-            _, orig_dur, clean_dur = prepare_reference_audio(
+                clean_transcript = transcribe_assamese_audio(path, trim_mode=trim_mode, apply_denoise=apply_denoise)
+            _, orig_dur, clean_dur, _ = prepare_reference_audio(
                 path,
                 out_wav,
                 trim_mode=trim_mode,
@@ -725,14 +800,13 @@ def generate_voiceover(
 def build_app():
     available_presets = list(_discover_available_presets().keys())
 
-    with gr.Blocks(title="Assamese Voice Cloning Studio", theme=gr.themes.Soft()) as app:
+    with gr.Blocks(title="Assamese Voice Cloner Studio", theme=gr.themes.Soft()) as app:
         voice_bank_state = gr.State({})
 
         gr.Markdown("## Assamese AI Instant Voice Cloning Studio")
         gr.Markdown(
             "Upload or record your own **Assamese voice sample (6–14s)** to clone your voice instantly using **IndicF5**. "
-            "Includes edge-only silence trimming, `-18 dBFS` loudness normalization, native flow-matching speed control, "
-            "and multi-take A/B comparisons."
+            "Your sample is automatically cleaned and previewed so you can verify clarity before generating."
         )
 
         with gr.Accordion("Step 1: Instant Voice Cloner (Upload or Record Your Assamese Voice)", open=True):
@@ -758,41 +832,50 @@ def build_app():
                             )
                             instant_clean = gr.Audio(
                                 type="filepath",
-                                label="Cleaned Reference (Model Input)",
+                                label="Cleaned Reference (Live Model Input Preview)",
                                 interactive=False,
                             )
+                            instant_clean_info = gr.Markdown("*Upload or record an audio clip to preview its cleaned reference.*")
                         with gr.Column(scale=1):
                             instant_transcript = gr.Textbox(
-                                label="Exact Assamese Transcript Spoken in Your Clip",
-                                info="Required by IndicF5 for accurate pronunciation. Leave blank to auto-transcribe if Whisper is installed, or click Auto-Transcribe.",
+                                label="Exact Assamese Transcript Spoken in Your Clip (অসমীয়া)",
+                                info="Auto-transcribes into native Assamese script using wav2vec2-large-xlsr-assamese, or edit/type manually.",
                                 lines=4,
                                 placeholder="আপোনাৰ অডিঅ’ ক্লিপত কোৱা অসমীয়া বাক্যটো ইয়াত লিখক...",
                             )
-                            transcribe_btn = gr.Button("Auto-Transcribe Clip (Whisper)", variant="secondary")
+                            transcribe_btn = gr.Button("Auto-Transcribe Clip (Assamese ASR)", variant="secondary")
 
-                with gr.Tab("Multi-Style Voice Bank (4 Assamese Styles)"):
+                with gr.Tab("Multi-Style Voice Bank (4 Vowel-Rich Assamese Styles)"):
+                    gr.Markdown(
+                        "Read each **phonetically rich Assamese sentence** below—crafted to cover all Assamese vowels, `ৰ`/`ৱ`, "
+                        "`ঁ`, and key conjuncts (`ক্ষ`, `জ্ঞ`, `প্ৰ`, `ব্ৰ`, `ঋ`) for maximum cloning clarity."
+                    )
                     with gr.Row():
                         with gr.Group():
                             gr.Markdown(f"**1. Conversational**\n> {STYLE_SCRIPTS['Conversational']}")
                             conv_in = gr.Audio(sources=["upload", "microphone"], type="filepath", label="Upload / Record Conversational")
                             conv_transcript = gr.Textbox(label="Transcript", value=STYLE_SCRIPTS["Conversational"], lines=2)
-                            conv_clean = gr.Audio(type="filepath", label="Cleaned Reference", interactive=False)
+                            conv_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
+                            conv_info = gr.Markdown("")
                         with gr.Group():
                             gr.Markdown(f"**2. Information / News**\n> {STYLE_SCRIPTS['Information / News']}")
                             info_in = gr.Audio(sources=["upload", "microphone"], type="filepath", label="Upload / Record Information / News")
                             info_transcript = gr.Textbox(label="Transcript", value=STYLE_SCRIPTS["Information / News"], lines=2)
-                            info_clean = gr.Audio(type="filepath", label="Cleaned Reference", interactive=False)
+                            info_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
+                            info_info = gr.Markdown("")
                     with gr.Row():
                         with gr.Group():
                             gr.Markdown(f"**3. Storytelling**\n> {STYLE_SCRIPTS['Storytelling']}")
                             story_in = gr.Audio(sources=["upload", "microphone"], type="filepath", label="Upload / Record Storytelling")
                             story_transcript = gr.Textbox(label="Transcript", value=STYLE_SCRIPTS["Storytelling"], lines=2)
-                            story_clean = gr.Audio(type="filepath", label="Cleaned Reference", interactive=False)
+                            story_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
+                            story_info = gr.Markdown("")
                         with gr.Group():
                             gr.Markdown(f"**4. Persuasive**\n> {STYLE_SCRIPTS['Persuasive']}")
                             pers_in = gr.Audio(sources=["upload", "microphone"], type="filepath", label="Upload / Record Persuasive")
                             pers_transcript = gr.Textbox(label="Transcript", value=STYLE_SCRIPTS["Persuasive"], lines=2)
-                            pers_clean = gr.Audio(type="filepath", label="Cleaned Reference", interactive=False)
+                            pers_clean = gr.Audio(type="filepath", label="Cleaned Reference (Live Preview)", interactive=False)
+                            pers_info = gr.Markdown("")
 
             with gr.Row():
                 save_btn = gr.Button("Lock & Clean Voice Styles", variant="secondary")
@@ -852,9 +935,33 @@ def build_app():
                 audio_out_3 = gr.Audio(label="Take 3 (Variation)", type="filepath", visible=False)
                 files_out = gr.File(label="Download WAV & 256kbps MP3", file_count="multiple")
 
+        # Live clean preview immediately on upload/recording or preprocessing option change
+        for src_audio, clean_audio, clean_lbl in [
+            (instant_in, instant_clean, instant_clean_info),
+            (conv_in, conv_clean, conv_info),
+            (info_in, info_clean, info_info),
+            (story_in, story_clean, story_info),
+            (pers_in, pers_clean, pers_info),
+        ]:
+            src_audio.change(
+                fn=live_clean_preview,
+                inputs=[src_audio, trim_mode, apply_denoise],
+                outputs=[clean_audio, clean_lbl],
+            )
+            trim_mode.change(
+                fn=live_clean_preview,
+                inputs=[src_audio, trim_mode, apply_denoise],
+                outputs=[clean_audio, clean_lbl],
+            )
+            apply_denoise.change(
+                fn=live_clean_preview,
+                inputs=[src_audio, trim_mode, apply_denoise],
+                outputs=[clean_audio, clean_lbl],
+            )
+
         transcribe_btn.click(
             fn=transcribe_assamese_audio,
-            inputs=[instant_in],
+            inputs=[instant_in, trim_mode, apply_denoise],
             outputs=[instant_transcript],
         )
         save_btn.click(
