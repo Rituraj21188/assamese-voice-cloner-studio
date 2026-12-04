@@ -427,7 +427,7 @@ def prepare_reference_audio(
     audio = _trim_edge_silence(audio, thresh_db=-42.0, pad_ms=100)
     if audio.dBFS == float("-inf") or len(audio) < 2500:
         raise ValueError(
-            "No audible speech detected in recording — please check your microphone input and speak clearly for 6–14s."
+            "No audible speech detected (captured silence). Check your mic input, or open the *.gradio.live URL in Chrome/Edge, or upload a .wav/.mp3 file."
         )
 
     if len(audio) > target_ms:
