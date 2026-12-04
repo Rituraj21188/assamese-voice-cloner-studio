@@ -425,6 +425,10 @@ def prepare_reference_audio(
         audio = _float_to_audiosegment(cleaned, sample_rate=24000)
 
     audio = _trim_edge_silence(audio, thresh_db=-42.0, pad_ms=100)
+    if audio.dBFS == float("-inf") or len(audio) < 2500:
+        raise ValueError(
+            "No audible speech detected in recording — please check your microphone input and speak clearly for 6–14s."
+        )
 
     if len(audio) > target_ms:
         if trim_mode == "First 12s (Natural Start)":
@@ -814,8 +818,12 @@ def generate_voiceover(
 
 def build_app():
     available_presets = list(_discover_available_presets().keys())
+    gradio_major = int(getattr(gr, "__version__", "5").split(".")[0])
+    blocks_kwargs = {"title": "Assamese Voice Cloner Studio"}
+    if gradio_major < 6:
+        blocks_kwargs["theme"] = gr.themes.Soft()
 
-    with gr.Blocks(title="Assamese Voice Cloner Studio", theme=gr.themes.Soft()) as app:
+    with gr.Blocks(**blocks_kwargs) as app:
         voice_bank_state = gr.State({})
 
         gr.Markdown("## Assamese AI Voice Cloning Studio")
@@ -1053,10 +1061,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     demo = build_app()
-    demo.queue().launch(
+    launch_kwargs = dict(
         server_name=args.host,
         server_port=args.port,
         share=args.share,
         debug=not IS_HF_SPACE,
         show_error=True,
     )
+    if int(getattr(gr, "__version__", "5").split(".")[0]) >= 6:
+        launch_kwargs["theme"] = gr.themes.Soft()
+    demo.queue().launch(**launch_kwargs)
